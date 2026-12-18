@@ -1,10 +1,14 @@
-const CACHE_NAME = "merjic-noosphere-v5";
-const INDEX_URL = "https://raw.githubusercontent.com/MERJIC/noosphere/main/wiki/dist/concept-index.json";
-const DETAIL_ROOT = "https://raw.githubusercontent.com/MERJIC/noosphere/main/wiki/dist/concepts/";
-const APP_SHELL = ["/", "/app.js", "/concept-index.json", "/favicon.svg", "/manifest.webmanifest"];
+const scope = self.registration.scope;
+const CACHE_NAME = `merjic-noosphere-static:${scope}`;
+const INDEX_URL = new URL("concept-index.json", scope).href;
+const OFFLINE_INDEX = new URL("__downloaded-index", scope).href;
+const APP_SHELL = ["", "app.js", "styles.css", "favicon.svg", "manifest.webmanifest"]
+  .map((path) => new URL(path, scope).href);
 
 async function cachePut(cache, request, response) {
-  if (response && response.ok) await cache.put(request, response.clone());
+  if (response.ok) {
+    try { await cache.put(request, response.clone()); } catch { /* Ignore storage failures during online reads. */ }
+  }
   return response;
 }
 
@@ -13,7 +17,9 @@ async function networkFirst(request) {
   try {
     return await cachePut(cache, request, await fetch(request));
   } catch {
-    const cached = await cache.match(request, { ignoreSearch: true });
+    const cached = (request.url === INDEX_URL && await cache.match(OFFLINE_INDEX))
+      || await cache.match(request)
+      || (request.mode === "navigate" && await cache.match(scope));
     if (cached) return cached;
     throw new Error("网络与离线缓存均不可用");
   }
@@ -26,10 +32,10 @@ async function tellClients(message) {
 
 async function cacheLibrary() {
   const cache = await caches.open(CACHE_NAME);
+  await cache.addAll(APP_SHELL.map((url) => new Request(url, { cache: "reload" })));
   const indexResponse = await fetch(INDEX_URL, { cache: "no-store" });
   if (!indexResponse.ok) throw new Error("概念目录下载失败");
   const index = await indexResponse.clone().json();
-  await cache.put(INDEX_URL, indexResponse);
 
   const entries = index.concepts || [];
   const total = entries.length;
@@ -40,11 +46,13 @@ async function cacheLibrary() {
   const worker = async () => {
     while (entries.length) {
       const concept = entries.shift();
-      const url = `${DETAIL_ROOT}${concept.id}.json`;
+      const url = new URL(`concepts/${concept.id}.json`, scope);
+      if (concept.revision) url.searchParams.set("revision", concept.revision);
       try {
-        if (!await cache.match(url)) {
+        if (!await cache.match(url.href)) {
           const response = await fetch(url, { cache: "no-store" });
-          await cachePut(cache, url, response);
+          if (!response.ok) throw new Error("正文下载失败");
+          await cache.put(url.href, response);
         }
       } catch {
         // Keep going: a temporary GitHub request failure should not discard completed pages.
@@ -58,6 +66,7 @@ async function cacheLibrary() {
   };
 
   await Promise.all(Array.from({ length: 6 }, worker));
+  if (!failed) await cache.put(OFFLINE_INDEX, indexResponse);
   await tellClients({ type: "LIBRARY_DONE", completed, total, failed });
 }
 
@@ -72,15 +81,13 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
-    await Promise.all((await caches.keys()).filter((name) => name.startsWith("merjic-noosphere-") && name !== CACHE_NAME).map((name) => caches.delete(name)));
     await self.clients.claim();
   })());
 });
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
-  const url = new URL(event.request.url);
-  const shouldCache = event.request.mode === "navigate" || url.origin === self.location.origin || url.href === INDEX_URL || url.href.startsWith(DETAIL_ROOT);
+  const shouldCache = event.request.url.startsWith(scope);
   if (!shouldCache) return;
   event.respondWith(networkFirst(event.request));
 });

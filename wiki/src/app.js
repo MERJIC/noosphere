@@ -420,41 +420,19 @@ async function init() {
 }
 
 async function loadConceptIndex() {
-  const sources = [
-    "https://raw.githubusercontent.com/MERJIC/noosphere/main/wiki/dist/concept-index.json",
-    "./concept-index.json",
-  ];
-  let lastError;
-
-  for (const source of sources) {
-    try {
-      const response = await fetch(source, { cache: "no-store" });
-      if (!response.ok) throw new Error(`${source}: HTTP ${response.status}`);
-      return await response.json();
-    } catch (error) {
-      lastError = error;
-    }
-  }
-
-  throw lastError || new Error("概念数据不可用");
+  return fetchConceptData("./concept-index.json");
 }
 
 async function loadConceptDetail(id) {
-  const sources = [
-    `https://raw.githubusercontent.com/MERJIC/noosphere/main/wiki/dist/concepts/${id}.json`,
-    `./concepts/${id}.json`,
-  ];
-  let lastError;
-  for (const source of sources) {
-    try {
-      const response = await fetch(source, { cache: "no-store" });
-      if (!response.ok) throw new Error(`${source}: HTTP ${response.status}`);
-      return await response.json();
-    } catch (error) {
-      lastError = error;
-    }
-  }
-  throw lastError || new Error("概念正文不可用");
+  const revision = concepts.find((concept) => concept.id === id)?.revision;
+  const query = revision ? `?revision=${revision}` : "";
+  return fetchConceptData(`./concepts/${id}.json${query}`);
+}
+
+async function fetchConceptData(path) {
+  const response = await fetch(path, { cache: "no-cache" });
+  if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
+  return response.json();
 }
 
 function setOfflineLabel(label, disabled = false) {
@@ -477,8 +455,7 @@ function setupOfflineReading() {
       setOfflineLabel(`离线库下载中 ${percent}%`, true);
     }
     if (message.type === "LIBRARY_DONE") {
-      const suffix = message.failed ? `（${message.failed} 篇待补）` : "";
-      setOfflineLabel(`离线库已就绪${suffix}`);
+      setOfflineLabel(message.failed ? `重试下载（${message.failed} 篇待补）` : "离线库已就绪");
     }
     if (message.type === "LIBRARY_FAILED") {
       setOfflineLabel("重试下载离线库");
@@ -488,8 +465,8 @@ function setupOfflineReading() {
   offlineButton.addEventListener("click", async () => {
     try {
       setOfflineLabel("正在准备离线库…", true);
-      const registration = await navigator.serviceWorker.ready;
-      const worker = registration.active || navigator.serviceWorker.controller;
+      const registration = await offlineRegistration;
+      const worker = registration && (await navigator.serviceWorker.ready).active;
       if (!worker) throw new Error("离线服务尚未启动");
       worker.postMessage({ type: "CACHE_LIBRARY" });
     } catch {
@@ -497,7 +474,7 @@ function setupOfflineReading() {
     }
   });
 
-  navigator.serviceWorker.register("/sw.js").catch(() => {
+  const offlineRegistration = navigator.serviceWorker.register("./sw.js").catch(() => {
     offlineButton.hidden = true;
   });
 }
@@ -522,6 +499,6 @@ document.addEventListener("keydown", (event) => {
 });
 
 applyTheme(document.documentElement.dataset.theme || "light");
-startLiveReload();
+if (["localhost", "127.0.0.1"].includes(location.hostname)) startLiveReload();
 setupOfflineReading();
 init();
