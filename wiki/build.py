@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import re
@@ -293,6 +294,12 @@ def build() -> None:
         }
         for concept in concepts
     ]
+    detail_json = {
+        concept["id"]: json.dumps(concept, ensure_ascii=False, separators=(",", ":"))
+        for concept in concepts
+    }
+    for concept in index_concepts:
+        concept["revision"] = hashlib.sha256(detail_json[concept["id"]].encode()).hexdigest()
     index_payload = {
         "generatedAt": payload["generatedAt"],
         "stats": payload["stats"],
@@ -312,7 +319,7 @@ def build() -> None:
     CONCEPT_DATA_DIR.mkdir(parents=True)
     for concept in concepts:
         (CONCEPT_DATA_DIR / f"{concept['id']}.json").write_text(
-            json.dumps(concept, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
+            detail_json[concept["id"]], encoding="utf-8"
         )
     for filename in ("index.html", "styles.css", "app.js", "sw.js", "manifest.webmanifest", "favicon.svg"):
         shutil.copy2(SOURCE_DIR / filename, DIST_DIR / filename)
