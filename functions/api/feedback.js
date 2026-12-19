@@ -5,14 +5,17 @@ const json = (value, status = 200) => new Response(JSON.stringify(value), {
 });
 
 export async function onRequest({ request, env }) {
-  const store = typeof NOOSPHERE_FEEDBACK === "undefined" ? null : NOOSPHERE_FEEDBACK;
-  if (!store || typeof env?.NOOSPHERE_REVIEW_TOKEN !== "string" || env.NOOSPHERE_REVIEW_TOKEN.length < 24) {
+  let store;
+  try { store = NOOSPHERE_FEEDBACK; } catch { store = null; }
+  const token = env && env.NOOSPHERE_REVIEW_TOKEN;
+  const available = Boolean(store && typeof token === "string" && token.length >= 24);
+  if (request.method === "GET") return json({ available });
+  if (!available) {
     return json({ error: "反馈服务尚未开通。" }, 503);
   }
-  if (request.method === "GET") return json({ available: true });
 
   if (request.method === "PATCH") {
-    if (!authorized(request.headers.get("Authorization"), env.NOOSPHERE_REVIEW_TOKEN)) {
+    if (!authorized(request.headers.get("Authorization"), token)) {
       return json({ error: "请输入正确的管理口令。" }, 401);
     }
     const cursor = new URL(request.url).searchParams.get("cursor") || undefined;
