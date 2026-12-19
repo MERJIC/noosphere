@@ -1,7 +1,7 @@
 const categories = new Set(["story", "entry"]);
-const json = (value, status = 200) => Response.json(value, {
+const json = (value, status = 200) => new Response(JSON.stringify(value), {
   status,
-  headers: { "Cache-Control": "no-store" },
+  headers: { "Content-Type": "application/json; charset=UTF-8", "Cache-Control": "no-store" },
 });
 
 export async function onRequest({ request, env }) {
