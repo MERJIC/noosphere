@@ -87,7 +87,8 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
-  const shouldCache = event.request.url.startsWith(scope);
+  const shouldCache = event.request.url.startsWith(scope)
+    && new URL(event.request.url).pathname !== new URL("api/feedback", scope).pathname;
   if (!shouldCache) return;
   event.respondWith(networkFirst(event.request));
 });

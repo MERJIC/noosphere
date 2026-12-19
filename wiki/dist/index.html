@@ -48,6 +48,7 @@
     <footer class="site-footer">
       <p>MERJIC 概念库</p>
       <div class="footer-actions">
+        <a href="#/feedback">待处理反馈</a>
         <button class="offline-cache" id="offline-cache" type="button" aria-live="polite">下载离线库</button>
         <p id="build-time"></p>
       </div>
@@ -66,6 +67,21 @@
       </div>
     </dialog>
 
+    <dialog id="feedback-dialog" class="feedback-dialog" aria-labelledby="feedback-heading">
+      <form class="feedback-form">
+        <h2 id="feedback-heading"></h2>
+        <p data-feedback-concept></p>
+        <blockquote hidden></blockquote>
+        <label for="feedback-note">哪里需要改？</label>
+        <textarea id="feedback-note" rows="4" maxlength="1000" required></textarea>
+        <p role="status"></p>
+        <div class="feedback-actions">
+          <button type="submit">提交反馈</button>
+          <button type="button" data-close-feedback>取消</button>
+        </div>
+      </form>
+    </dialog>
+    <p id="feedback-notice" role="status"></p>
     <noscript>这个 Wiki 需要启用 JavaScript 才能使用搜索与概念漫游。</noscript>
     <script src="./app.js" defer></script>
   </body>

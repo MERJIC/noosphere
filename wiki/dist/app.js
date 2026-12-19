@@ -10,6 +10,7 @@ let data;
 let concepts = [];
 let conceptByName = new Map();
 const detailCache = new Map();
+let feedbackAvailable = false;
 
 const escapeHtml = (value = "") => String(value)
   .replaceAll("&", "&amp;")
@@ -187,6 +188,10 @@ function renderConcept(concept) {
             <div class="eyebrow">${escapeHtml(concept.domains.join(" · ") || "跨领域概念")}</div>
             <h1>${escapeHtml(concept.name)}</h1>
             ${concept.nameEn ? `<div class="english-name">${escapeHtml(concept.nameEn)}</div>` : ""}
+            <div class="feedback-actions" aria-label="词条反馈"${feedbackAvailable ? "" : " hidden"}>
+              <button type="button" data-feedback="story">寓言没讲好</button>
+              <button type="button" data-feedback="entry">词条有问题</button>
+            </div>
           </header>
           <div class="article-body">${concept.html}</div>
         </article>
@@ -259,6 +264,9 @@ async function renderRoute() {
     const concept = summary ? (detailCache.get(summary.id) || summary) : null;
     html = renderConcept(concept);
     title = concept ? `${concept.name} · MERJIC 概念库` : title;
+  } else if (parts[0] === "feedback") {
+    html = renderFeedbackQueue();
+    title = "待处理反馈 · MERJIC 概念库";
   } else {
     html = renderNotFound();
   }
@@ -269,7 +277,153 @@ async function renderRoute() {
   app.focus({ preventScroll: true });
 }
 
+const feedbackLabels = { story: "寓言没讲好", entry: "词条有问题" };
+
+async function checkFeedbackAvailability() {
+  try {
+    feedbackAvailable = (await feedbackRequest({})).available === true;
+    if (feedbackAvailable) app.querySelector("[aria-label='词条反馈']")?.removeAttribute("hidden");
+  } catch {
+    // Reading remains available when the feedback service is offline.
+  }
+}
+
+async function feedbackRequest(options, cursor) {
+  const url = new URL("./api/feedback", location.href);
+  if (cursor) url.searchParams.set("cursor", cursor);
+  const response = await fetch(url, { ...options, cache: "no-store", signal: AbortSignal.timeout(15000) });
+  if (!response.headers.get("Content-Type")?.includes("application/json")) {
+    throw new Error("反馈服务尚未开通，请稍后重试。");
+  }
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "反馈服务暂时不可用。");
+  return result;
+}
+
+function bindFeedback() {
+  const parts = parseRoute();
+  const concept = parts[0] === "concept" && conceptByName.get(parts.slice(1).join("/"));
+  for (const button of app.querySelectorAll("[data-feedback]")) {
+    let quote = "";
+    function selectedText() {
+      const selection = window.getSelection();
+      const body = app.querySelector(".article-body");
+      return selection && body?.contains(selection.anchorNode) && body.contains(selection.focusNode)
+        ? selection.toString().trim() : "";
+    }
+    button.addEventListener("pointerdown", () => { quote = selectedText(); });
+    button.addEventListener("click", () => {
+      openFeedback(concept, button.dataset.feedback, quote || selectedText());
+      quote = "";
+    });
+  }
+  app.querySelector("#feedback-queue-form")?.addEventListener("submit", loadFeedbackQueue);
+}
+
+function openFeedback(concept, category, quote) {
+  const dialog = document.querySelector("#feedback-dialog");
+  const form = dialog.querySelector("form");
+  const note = form.querySelector("textarea");
+  const message = form.querySelector("[role=status]");
+  const submit = form.querySelector("[type=submit]");
+  if (!quote && category === "story") {
+    const heading = [...app.querySelectorAll(".article-body h2")]
+      .find((node) => /入口场景|寓言故事/.test(node.textContent));
+    for (let node = heading?.nextElementSibling; node && !node.matches("h1,h2"); node = node.nextElementSibling) {
+      quote += `${node.textContent.trim()}\n`;
+    }
+  }
+  const excerpt = quote.trim().slice(0, 3000);
+  const id = crypto.randomUUID();
+  form.reset();
+  message.textContent = "";
+  dialog.querySelector("h2").textContent = feedbackLabels[category];
+  dialog.querySelector("[data-feedback-concept]").textContent = concept.name;
+  const quoted = dialog.querySelector("blockquote");
+  quoted.hidden = !excerpt;
+  quoted.textContent = excerpt;
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (!note.value.trim()) { message.textContent = "请先写一句。"; return; }
+    submit.disabled = true;
+    message.textContent = "正在提交…";
+    try {
+      const result = await feedbackRequest({
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id, conceptId: concept.id, conceptName: concept.name, category,
+          note: note.value, excerpt, revision: concept.revision || "",
+        }),
+      });
+      if (result.id !== id) throw new Error("未能确认提交结果，请重试。");
+      dialog.close();
+      document.querySelector("#feedback-notice").textContent = "已收进待处理清单。";
+    } catch (error) {
+      message.textContent = `${error.message} 意见仍在输入框里。`;
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  dialog.oncancel = (event) => { if (submit.disabled) event.preventDefault(); };
+  dialog.querySelector("[data-close-feedback]").onclick = () => { if (!submit.disabled) dialog.close(); };
+  dialog.showModal();
+}
+
+function renderFeedbackQueue() {
+  return `<section class="page-shell">
+    <header class="page-header"><h1>待处理反馈</h1></header>
+    <form id="feedback-queue-form" class="feedback-form">
+      <label for="feedback-token">管理口令</label>
+      <input type="password" id="feedback-token" required autocomplete="current-password">
+      <button type="submit">查看清单</button>
+      <p role="status"></p>
+    </form>
+    <div id="feedback-queue-results"></div>
+  </section>`;
+}
+
+async function loadFeedbackQueue(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const message = form.querySelector("[role=status]");
+  const output = app.querySelector("#feedback-queue-results");
+  const submit = form.querySelector("button");
+  submit.disabled = true;
+  output.replaceChildren();
+  message.textContent = "正在读取…";
+  const token = form.querySelector("input").value.trim();
+  try {
+    let cursor;
+    const groups = new Map();
+    do {
+      const page = await feedbackRequest({ method: "PATCH", headers: { Authorization: `Bearer ${token}` } }, cursor);
+      for (const entry of page.entries) {
+        const group = groups.get(entry.conceptId) || [];
+        group.push(entry);
+        groups.set(entry.conceptId, group);
+      }
+      cursor = page.cursor;
+    } while (cursor && form.isConnected);
+    output.innerHTML = [...groups.values()].map((entries) => {
+      const name = entries[0].conceptName;
+      return `<section class="feedback-group"><h2><a href="${conceptUrl(name)}">${escapeHtml(name)}</a></h2>
+        ${entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((entry) => `
+          <article><small>${escapeHtml(feedbackLabels[entry.category])} · ${escapeHtml(entry.createdAt.slice(0, 10))}</small>
+          <p>${escapeHtml(entry.note)}</p>
+          ${entry.excerpt ? `<blockquote>${escapeHtml(entry.excerpt)}</blockquote>` : ""}</article>`).join("")}</section>`;
+    }).join("");
+    message.textContent = groups.size ? `${groups.size} 篇词条待处理` : "暂无待处理反馈。";
+    form.reset();
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+}
+
 function bindPageInteractions() {
+  bindFeedback();
   const heroSearch = document.querySelector("#hero-search");
   heroSearch?.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -500,5 +654,6 @@ document.addEventListener("keydown", (event) => {
 
 applyTheme(document.documentElement.dataset.theme || "light");
 if (["localhost", "127.0.0.1"].includes(location.hostname)) startLiveReload();
+void checkFeedbackAvailability();
 setupOfflineReading();
 init();
